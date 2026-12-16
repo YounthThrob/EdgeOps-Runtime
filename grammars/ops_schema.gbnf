@@ -1,0 +1,5 @@
+root       ::= "{" ws "\"diagnosis\":" ws string "," ws "\"commands\":" ws stringlist "," ws "\"confidence\":" ws confidence ws "}"
+confidence ::= "\"high\"" | "\"medium\"" | "\"low\""
+stringlist ::= "[" ws string ("," ws string)* ws "]"
+string     ::= "\"" ([^"\\\n\r] | "\\" (["\\/bfnrt]))* "\""
+ws         ::= [ \t\n]*
