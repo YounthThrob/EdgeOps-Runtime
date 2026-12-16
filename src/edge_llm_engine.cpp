@@ -1,7 +1,10 @@
 #include "edge_llm_engine.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -80,12 +83,10 @@ InferMetrics EdgeLlmEngine::infer(const std::string& user_suffix,
 
     std::vector<llama_token> prompt_tokens;
     if (use_prefix_cache && cached_prefix_tokens_ > 0) {
-        // 仅清理 [cached_prefix_tokens_, -1) 的动态上下文，保留前缀 KV Cache！
         llama_memory_seq_rm(llama_get_memory(ctx_.get()), 0, cached_prefix_tokens_, -1);
         prompt_tokens = tokenize(user_suffix, /*add_special=*/false);
         res.cached_prefix_tokens = cached_prefix_tokens_;
     } else {
-        // 冷启动对照：清空全部 KV Cache，从头 Prefill 完整 Prompt
         llama_memory_clear(llama_get_memory(ctx_.get()), true);
         prompt_tokens = tokenize(cached_prefix_text_ + user_suffix, /*add_special=*/true);
         res.cached_prefix_tokens = 0;
@@ -104,6 +105,11 @@ InferMetrics EdgeLlmEngine::infer(const std::string& user_suffix,
         throw std::runtime_error("Prefill decode failed");
     }
 
+    const int n_vocab = llama_vocab_n_tokens(vocab_);
+    double sum_log_prob = 0.0;
+    double sum_entropy = 0.0;
+    double min_prob = 1.0;
+
     for (int i = 0; i < max_tokens; ++i) {
         llama_token tok = llama_sampler_sample(smpl.get(), ctx_.get(), -1);
         if (i == 0) {
@@ -112,6 +118,34 @@ InferMetrics EdgeLlmEngine::infer(const std::string& user_suffix,
         }
         if (llama_vocab_is_eog(vocab_, tok)) {
             break;
+        }
+
+        // 在当前步原始 logits 上手写数值稳定 Log-Softmax，计算客观概率与香农熵
+        const float* logits = llama_get_logits_ith(ctx_.get(), -1);
+        if (logits && tok >= 0 && tok < n_vocab) {
+            float max_logit = -std::numeric_limits<float>::infinity();
+            for (int v = 0; v < n_vocab; ++v) {
+                if (logits[v] > max_logit) max_logit = logits[v];
+            }
+            double sum_exp = 0.0;
+            for (int v = 0; v < n_vocab; ++v) {
+                sum_exp += std::exp(static_cast<double>(logits[v] - max_logit));
+            }
+            double log_z = std::log(sum_exp);
+            double log_p_tok = static_cast<double>(logits[tok] - max_logit) - log_z;
+            double p_tok = std::exp(log_p_tok);
+
+            sum_log_prob += log_p_tok;
+            if (p_tok < min_prob) min_prob = p_tok;
+
+            // 计算步熵 H = -sum(p * log(p))
+            double step_h = 0.0;
+            for (int v = 0; v < n_vocab; ++v) {
+                double lp = static_cast<double>(logits[v] - max_logit) - log_z;
+                double p = std::exp(lp);
+                if (p > 1e-9) step_h -= p * lp;
+            }
+            sum_entropy += step_h;
         }
 
         char buf[256];
@@ -127,11 +161,16 @@ InferMetrics EdgeLlmEngine::infer(const std::string& user_suffix,
         }
     }
 
+    if (res.generated_tokens > 0) {
+        res.avg_token_prob = std::exp(sum_log_prob / res.generated_tokens);
+        res.min_token_prob = min_prob;
+        res.mean_entropy = sum_entropy / res.generated_tokens;
+    }
+
     auto t_end = std::chrono::steady_clock::now();
     res.total_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
     res.rss_mb = get_process_rss_mb();
 
-    // 如果是冷启动测试，推理完重新预热前缀，保证后续热复用可用
     if (!use_prefix_cache && !cached_prefix_text_.empty()) {
         warm_up_prefix(cached_prefix_text_);
     }

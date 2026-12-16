@@ -1,0 +1,8 @@
+KB01	OOM Killer 进程被杀	服务器 OOM Killer 杀死进程 Out of memory Java 进程异常退出 内存耗尽	系统物理内存与 Swap 耗尽触发内核 OOM Killer 机制强杀高内存进程	dmesg -T | grep -iE 'oom|killed'; free -m; ps aux --sort=-%mem | head -n 10
+KB02	磁盘空间充足但报错 No space left on device (inode 耗尽)	No space left on device df -h 还有空间 磁盘未满 无法创建文件 小文件过多	文件系统 inode 节点耗尽，常见于大量小文件占满 inode	df -i; find / -xdev -printf '%h\n' | sort | uniq -c | sort -rn | head -n 10; df -h
+KB03	已删除大文件仍占用磁盘空间	df -h 显示磁盘 100% 满 但 du -sh 统计很小 删了日志空间不释放	进程仍持有已删除文件的句柄(deleted)，内核未真正回收磁盘块	lsof +L1; lsof | grep deleted; df -h
+KB04	TCP TIME_WAIT 过多导致端口耗尽	TCP TIME_WAIT 连接数暴涨 端口耗尽 Cannot assign requested address 网关连接失败	短连接并发过高导致本地临时端口被大量 TIME_WAIT 状态占用	ss -tan | awk '{print $1}' | sort | uniq -c; sysctl net.ipv4.ip_local_port_range; ss -s
+KB05	CPU Load Average 飙升与系统卡顿	CPU Load Average 飙升 负载过高 响应卡顿 上下文切换高 不可中断进程 D状态	高 CPU 计算竞争或大量进程处于不可中断 I/O 等待(D 状态)	top -bn1 | head -n 20; vmstat 1 3; ps -eo stat,pid,comm | grep '^D'
+KB06	磁盘 IO Wait 过高导致业务超时	iowait 过高 磁盘读写慢 IO 瓶颈 响应超时	磁盘队列堆积或单盘吞吐/IOPS 达到上限	iostat -xz 1 3; iotop -bon 1 | head -n 15; lsblk -d -o name,rota
+KB07	Too many open files 文件描述符耗尽	Too many open files EMFILE 打开文件数超限 socket 创建失败	进程打开的 FD 数量超过 ulimit 限制	ulimit -n; ls /proc/$(pgrep -n java)/fd | wc -l; cat /proc/sys/fs/file-nr
+KB08	大量僵尸进程 defunct	僵尸进程 zombie defunct 进程数上涨	父进程未调用 wait/waitpid 回收已退出子进程的 PCB	ps -eo stat,ppid,pid,comm | grep '^Z'; pstree -p

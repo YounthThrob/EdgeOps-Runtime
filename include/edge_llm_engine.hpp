@@ -14,6 +14,10 @@ struct InferMetrics {
     double ttft_ms = 0.0;
     double total_ms = 0.0;
     double rss_mb = 0.0;
+    // M3 新增：基于真实 Log-Softmax 的客观不确定性指标
+    double avg_token_prob = 0.0;
+    double min_token_prob = 1.0;
+    double mean_entropy = 0.0;
 };
 
 struct ModelDeleter   { void operator()(llama_model* m)   const { if (m) llama_model_free(m); } };
@@ -25,14 +29,11 @@ public:
     EdgeLlmEngine(const std::string& model_path, int n_threads = 4, int n_ctx = 2048);
     ~EdgeLlmEngine();
 
-    // 禁止拷贝（独占底层 llama_context 资源）
     EdgeLlmEngine(const EdgeLlmEngine&) = delete;
     EdgeLlmEngine& operator=(const EdgeLlmEngine&) = delete;
 
-    // 预热固定前缀（System Prompt + 运维工具 Schema），常驻 KV Cache [0, n_prefix)
     int warm_up_prefix(const std::string& system_prefix);
 
-    // 执行推理：use_prefix_cache=true 时复用前缀 KV Cache；false 时全量冷 Prefill（用于对照）
     InferMetrics infer(const std::string& user_suffix,
                        bool use_prefix_cache,
                        const std::string& grammar_str = "",
