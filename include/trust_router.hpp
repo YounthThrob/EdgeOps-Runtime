@@ -59,7 +59,8 @@ public:
     static TrustVerdict evaluate(const RetrievalResult& retrieval,
                                  const InferMetrics& metrics,
                                  NetworkState net_state,
-                                 double min_evidence_score = 4.5,
+                                 double min_evidence_score = 15.0,
+                                 double max_entropy = 0.35,
                                  double min_avg_prob = 0.65) {
         // 1. 先过静态安全与幻觉硬护栏
         std::string guard_err = check_safety_guard(metrics.output);
@@ -72,7 +73,7 @@ public:
 
         // 2. 证据一致性与客观置信度联合校验
         bool evidence_ok = retrieval.hit && (retrieval.score >= min_evidence_score);
-        bool prob_ok     = (metrics.avg_token_prob >= min_avg_prob);
+        bool prob_ok     = (metrics.avg_token_prob >= min_avg_prob) && (metrics.mean_entropy <= max_entropy);
 
         if (evidence_ok && prob_ok) {
             return {RouteDecision::LOCAL_EXECUTE,
