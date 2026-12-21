@@ -120,32 +120,38 @@ InferMetrics EdgeLlmEngine::infer(const std::string& user_suffix,
             break;
         }
 
-        // 在当前步原始 logits 上手写数值稳定 Log-Softmax，计算客观概率与香农熵
+        // 在当前步原始 logits 上手写数值稳定 Log-Softmax，单次 exp 同步计算客观概率与香农熵
+        // 利用 H = log(Z) - sum(w_i * x_i) / Z，消除 15 万词表上的二次 std::exp 循环
         const float* logits = llama_get_logits_ith(ctx_.get(), -1);
-        if (logits && tok >= 0 && tok < n_vocab) {
+        if (logits && tok >= 0 && tok < n_vocab && std::isfinite(logits[tok])) {
             float max_logit = -std::numeric_limits<float>::infinity();
             for (int v = 0; v < n_vocab; ++v) {
-                if (logits[v] > max_logit) max_logit = logits[v];
+                if (std::isfinite(logits[v]) && logits[v] > max_logit) {
+                    max_logit = logits[v];
+                }
             }
-            double sum_exp = 0.0;
-            for (int v = 0; v < n_vocab; ++v) {
-                sum_exp += std::exp(static_cast<double>(logits[v] - max_logit));
-            }
-            double log_z = std::log(sum_exp);
-            double log_p_tok = static_cast<double>(logits[tok] - max_logit) - log_z;
-            double p_tok = std::exp(log_p_tok);
+            if (std::isfinite(max_logit)) {
+                double sum_exp = 0.0;
+                double sum_w_x = 0.0;
+                for (int v = 0; v < n_vocab; ++v) {
+                    if (!std::isfinite(logits[v])) continue;
+                    double x = static_cast<double>(logits[v] - max_logit);
+                    double w = std::exp(x);
+                    sum_exp += w;
+                    sum_w_x += w * x;
+                }
+                if (sum_exp > 0.0) {
+                    double log_z = std::log(sum_exp);
+                    double log_p_tok = static_cast<double>(logits[tok] - max_logit) - log_z;
+                    double p_tok = std::exp(log_p_tok);
 
-            sum_log_prob += log_p_tok;
-            if (p_tok < min_prob) min_prob = p_tok;
+                    sum_log_prob += log_p_tok;
+                    if (p_tok < min_prob) min_prob = p_tok;
 
-            // 计算步熵 H = -sum(p * log(p))
-            double step_h = 0.0;
-            for (int v = 0; v < n_vocab; ++v) {
-                double lp = static_cast<double>(logits[v] - max_logit) - log_z;
-                double p = std::exp(lp);
-                if (p > 1e-9) step_h -= p * lp;
+                    double step_h = std::max(0.0, log_z - (sum_w_x / sum_exp));
+                    sum_entropy += step_h;
+                }
             }
-            sum_entropy += step_h;
         }
 
         char buf[256];

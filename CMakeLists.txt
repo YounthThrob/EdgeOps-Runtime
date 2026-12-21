@@ -6,7 +6,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
 
-set(LLAMA_ROOT "/root/rivermind-data/edgeops/llama.cpp")
+if(NOT DEFINED LLAMA_ROOT)
+    if(DEFINED ENV{LLAMA_ROOT} AND NOT "$ENV{LLAMA_ROOT}" STREQUAL "")
+        set(LLAMA_ROOT "$ENV{LLAMA_ROOT}" CACHE PATH "Path to llama.cpp root directory")
+    else()
+        set(LLAMA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp" CACHE PATH "Path to llama.cpp root directory")
+    endif()
+endif()
 
 add_library(edgeops_core STATIC src/edge_llm_engine.cpp)
 target_include_directories(edgeops_core PUBLIC
